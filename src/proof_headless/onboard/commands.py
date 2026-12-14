@@ -14,6 +14,7 @@ from typing import Any, NoReturn, cast
 import typer
 
 from proof_headless.console import err, out
+from proof_headless.onboard import ask as ask_mod
 from proof_headless.onboard import brains, docker_helper, images, vitruvio_install
 from proof_headless.onboard.profile import (
     OnboardFailed,
@@ -127,6 +128,24 @@ def logout() -> None:
         err.print("Not logged in. Nothing was removed.")
         return
     err.print("[ok]Logged out.[/ok] The key was removed from this machine. Mimir was not told.")
+
+
+def ask(
+    question: str = typer.Argument(..., help="The question, in your own words."),
+    brain: str | None = typer.Option(
+        None, "--brain", help="yield or lens. Default: search both. Does not contact Mimir."
+    ),
+    as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
+) -> None:
+    """Ask the local Yield and Lens brains. The matches name the brain and the source."""
+    try:
+        result = ask_mod.ask_local(question, brain)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
+    if as_json:
+        out.print_json(json.dumps(result))
+        return
+    ask_mod.render_hits(result["matches"])
 
 
 def whoami(

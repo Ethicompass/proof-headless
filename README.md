@@ -20,6 +20,14 @@ proof init --registry https://<mimir-host> --client-id <client-id> --actor <you@
 
 The key is prompted. It is not a flag. `proof pull` updates the brains and the release images.
 
+## Ask
+
+```sh
+proof ask "What is a run spec?"
+```
+
+`npx skills add ethicompass/proof-headless` installs the skills for your coding agent.
+
 ```sh
 proof stack up
 ```

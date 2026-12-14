@@ -22,6 +22,7 @@ from proof_headless.evidence.commands import app as evidence_app
 from proof_headless.lens.commands import app as lens_app
 from proof_headless.models.commands import app as models_app
 from proof_headless.onboard.commands import (
+    ask,
     docker_credential,
     init,
     login,
@@ -66,6 +67,7 @@ app.command()(login)
 app.command()(logout)
 app.command()(whoami)
 app.command()(pull)
+app.command()(ask)
 app.command(name="docker-credential")(docker_credential)
 
 
