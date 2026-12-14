@@ -21,6 +21,14 @@ from proof_headless.doctor import doctor
 from proof_headless.evidence.commands import app as evidence_app
 from proof_headless.lens.commands import app as lens_app
 from proof_headless.models.commands import app as models_app
+from proof_headless.onboard.commands import (
+    docker_credential,
+    init,
+    login,
+    logout,
+    pull,
+    whoami,
+)
 from proof_headless.runs.commands import app as run_app
 from proof_headless.secrets_commands import app as secrets_app
 from proof_headless.spec.commands import app as spec_app
@@ -28,7 +36,7 @@ from proof_headless.stack.commands import app as stack_app
 
 app = typer.Typer(
     name="proof",
-    help="Run an Ethi Proof engagement on one host: models, stack, bundle, runs, evidence.",
+    help="Run an Ethi Proof engagement on one host. An invited developer starts with init.",
     rich_markup_mode="rich",
     no_args_is_help=False,
     add_completion=False,
@@ -53,6 +61,12 @@ app.add_typer(secrets_app, name="secrets")
 app.add_typer(evidence_app, name="evidence")
 app.add_typer(lens_app, name="lens")
 app.command()(doctor)
+app.command()(init)
+app.command()(login)
+app.command()(logout)
+app.command()(whoami)
+app.command()(pull)
+app.command(name="docker-credential")(docker_credential)
 
 
 @app.callback(invoke_without_command=True)
