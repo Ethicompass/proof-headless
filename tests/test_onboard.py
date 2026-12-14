@@ -36,10 +36,16 @@ HOST = "mimir.example"
 
 
 class Response:
-    def __init__(self, status: int, payload: object) -> None:
+    def __init__(
+        self,
+        status: int,
+        payload: object,
+        headers: Mapping[str, str] | None = None,
+    ) -> None:
         self.status_code = status
         self._payload = payload
         self.text = json.dumps(payload)
+        self.headers = dict(headers or {})
 
     def json(self) -> object:
         return self._payload
@@ -141,6 +147,13 @@ def test_login_stores_the_key_outside_the_profile(
     monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "docker"))
     monkeypatch.setenv("PROOF_HELPER_DIR", str(tmp_path / "bin"))
     monkeypatch.setenv("MIMIR_API_KEY", KEY)
+    checked: list[str] = []
+
+    def confirm(stored: Profile, key: str, **kwargs: object) -> None:
+        checked.append(stored.client_id)
+        assert key == KEY
+
+    monkeypatch.setattr(brains, "confirm_credentials", confirm)
     result = runner.invoke(
         app,
         [
@@ -165,6 +178,7 @@ def test_login_stores_the_key_outside_the_profile(
     config = json.loads((tmp_path / "docker" / "config.json").read_text())
     assert config["credHelpers"][HOST] == "proof"
     assert (tmp_path / "bin" / "docker-credential-proof").stat().st_mode & 0o111
+    assert checked == [profile().client_id]
 
 
 def test_whoami_says_present_and_does_not_print_the_key() -> None:
@@ -259,6 +273,114 @@ def test_pull_brains_passes_the_key_in_the_environment_not_argv() -> None:
     assert credentialed
     assert all(env and env["VITRUVIO_REGISTRY_TOKEN"] == KEY for env in credentialed)
     assert all(KEY not in arg for call in vitruvio.calls for arg in call)
+
+
+def test_login_check_rejects_a_client_id_the_key_does_not_match() -> None:
+    def get(url: str, **kwargs: object) -> Response:
+        if url.endswith("/api/v1/catalog"):
+            return catalog()
+        assert "/api/v1/oci/token" in url
+        assert KEY not in url
+        headers = kwargs["headers"]
+        assert isinstance(headers, dict)
+        assert str(headers["Authorization"]).startswith("Basic ")
+        return Response(401, {"error": {"code": "invalid_api_key"}})
+
+    with pytest.raises(OnboardFailed, match="client id") as raised:
+        brains.confirm_credentials(profile(), KEY, get=get)
+    assert KEY not in str(raised.value)
+
+
+def test_login_check_accepts_a_matching_client_id() -> None:
+    def get(url: str, **kwargs: object) -> Response:
+        if url.endswith("/api/v1/catalog"):
+            return catalog()
+        return Response(200, {"token": "registry-token", "expires_in": 900})
+
+    brains.confirm_credentials(profile(), KEY, get=get)
+
+
+def test_login_does_not_store_a_rejected_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "docker"))
+    monkeypatch.setenv("PROOF_HELPER_DIR", str(tmp_path / "bin"))
+    monkeypatch.setenv("MIMIR_API_KEY", KEY)
+
+    def reject(stored: Profile, key: str, **kwargs: object) -> None:
+        raise OnboardFailed("Mimir rejected the API key (invalid_api_key).")
+
+    monkeypatch.setattr(brains, "confirm_credentials", reject)
+    result = runner.invoke(
+        app,
+        [
+            "login",
+            "--registry",
+            f"https://{HOST}",
+            "--client-id",
+            profile().client_id,
+            "--actor",
+            "dev@example.com",
+        ],
+    )
+    assert result.exit_code == 1
+    assert read_key() is None
+    assert not (tmp_path / "home" / "registry.toml").exists()
+    assert KEY not in result.output
+
+
+def test_a_moved_latest_digest_is_pulled_again(tmp_path: Path) -> None:
+    save_profile(profile(), KEY)
+    moved = "sha256:" + "cd" * 32
+    lock = {
+        repo: {"version": "0", "digest": DIGEST, "brain": name, "governed": "true"}
+        for repo, name in brains.BRAINS
+    }
+    (tmp_path / "home" / "brains.lock").write_text(json.dumps(lock))
+
+    def get(url: str, **kwargs: object) -> Response:
+        if url.endswith("/api/v1/catalog"):
+            return catalog()
+        if "/api/v1/oci/token" in url:
+            assert KEY not in url
+            return Response(200, {"token": "registry-token"})
+        assert url.endswith("/manifests/latest")
+        headers = kwargs["headers"]
+        assert isinstance(headers, dict)
+        assert headers["Authorization"] == "Bearer registry-token"
+        return Response(200, {}, headers={"Docker-Content-Digest": moved})
+
+    vitruvio = Vitruvio(noop=True)
+    rows = brains.pull_brains(profile(), KEY, get=get, execute=vitruvio)
+    assert any("pull" in call and "plan-pull" not in call for call in vitruvio.calls)
+    assert [row["digest"] for row in rows] == [moved, moved, moved]
+    for call, env in zip(vitruvio.calls, vitruvio.envs, strict=True):
+        if "verify" in call:
+            assert env is not None
+            assert "VITRUVIO_REGISTRY_TOKEN" not in env
+            assert "VITRUVIO_REGISTRY_USERNAME" not in env
+
+
+def test_image_errors_redact_the_basic_credential() -> None:
+    import base64
+
+    from proof_headless.stack.pin import ResolveFailed
+
+    raw = base64.b64encode(f"{profile().client_id}:{KEY}".encode()).decode()
+
+    def resolve(reference: str) -> Resolved:
+        raise ResolveFailed(raw)
+
+    with pytest.raises(OnboardFailed) as raised:
+        images.pull_images(
+            HOST,
+            key=KEY,
+            client_id=profile().client_id,
+            resolve=resolve,
+            platform="linux/amd64",
+        )
+    assert raw not in str(raised.value)
+    assert KEY not in str(raised.value)
 
 
 def test_catalog_401_does_not_echo_the_key() -> None:

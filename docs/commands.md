@@ -23,9 +23,12 @@ proof logout                          # deletes the local key. Mimir is not told
 ```
 
 The key is asked with echo off. `MIMIR_API_KEY` is used only when stdin is not a terminal.
-It is written to `$PROOF_HOME/mimir.key` (mode 600). The origin, client id, and actor go to
-`$PROOF_HOME/registry.toml`. Docker learns the host through `docker-credential-proof`, which
-reads that key file. A brain with no trust root is refused unless `--allow-ungoverned`.
+`proof login` checks the key with `GET /api/v1/catalog` and the client id with
+`GET /api/v1/oci/token` before it writes anything. It is written to `$PROOF_HOME/mimir.key`
+(mode 600). The origin, client id, and actor go to `$PROOF_HOME/registry.toml`. Docker learns
+the host through `docker-credential-proof`, which reads that key file. A brain with no trust
+root is refused unless `--allow-ungoverned`. A later pull transfers again when the live
+`:latest` manifest digest differs from the lock, even if a plan says nothing changed.
 The check is `vitruvio auth status` on every pull, including one that transfers nothing.
 A trust root is a non-empty object. This command does not pin which key signed it.
 `proof init` with the same registry, client id, and actor as the stored login does not ask

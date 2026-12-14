@@ -7,12 +7,14 @@ A brain whose `auth status` has no trust root is refused.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import httpx
 
@@ -80,6 +82,116 @@ def fetch_catalog(origin: str, key: str, *, get: CatalogGet | None = None) -> li
     return parsed
 
 
+def confirm_credentials(profile: Profile, key: str, *, get: CatalogGet | None = None) -> None:
+    """Check the API key at the catalog and the client id at the token route.
+
+    The catalog accepts the key alone. The token route also requires the username
+    to be that key's client id. A mismatch is a 401 there after the catalog said 200.
+    """
+    items = fetch_catalog(profile.origin, key, get=get)
+    status, _token = _token_exchange(profile, key, _probe_repository(items), get=get)
+    if status == 401:
+        raise OnboardFailed(
+            "Mimir rejected this client id for the API key. "
+            "The catalog checks the key alone. The token route also checks the client id."
+        )
+    if status not in {200, 403}:
+        raise OnboardFailed(f"Mimir token route returned HTTP {status}.")
+
+
+def latest_manifest_digest(
+    profile: Profile,
+    key: str,
+    repository: str,
+    *,
+    get: CatalogGet | None = None,
+) -> str | None:
+    """`Docker-Content-Digest` of `{repository}:latest`, or none when Mimir did not say."""
+    try:
+        status, token = _token_exchange(profile, key, repository, get=get)
+    except OnboardFailed:
+        return None
+    if status != 200 or not token:
+        return None
+    url = f"{profile.origin.rstrip('/')}/v2/{repository}/manifests/latest"
+    try:
+        response = _request(
+            get,
+            url,
+            {
+                "Authorization": f"Bearer {token}",
+                "Accept": (
+                    "application/vnd.oci.image.index.v1+json, "
+                    "application/vnd.oci.image.manifest.v1+json, "
+                    "application/vnd.docker.distribution.manifest.list.v2+json, "
+                    "application/vnd.docker.distribution.manifest.v2+json"
+                ),
+            },
+        )
+    except OnboardFailed:
+        return None
+    if response.status_code != 200:
+        return None
+    return _digest_header(response)
+
+
+def _probe_repository(items: Sequence[Mapping[str, Any]]) -> str:
+    known = {repository for repository, _name in BRAINS}
+    for item in items:
+        repository = item.get("repository")
+        if isinstance(repository, str) and repository in known:
+            return repository
+    for item in items:
+        repository = item.get("repository")
+        if isinstance(repository, str) and repository:
+            return repository
+    return "yield-brain"
+
+
+def _token_exchange(
+    profile: Profile,
+    key: str,
+    repository: str,
+    *,
+    get: CatalogGet | None,
+) -> tuple[int, str | None]:
+    scope = quote(f"repository:{repository}:pull", safe="")
+    service = quote(profile.host, safe="")
+    url = f"{profile.origin.rstrip('/')}/api/v1/oci/token?service={service}&scope={scope}"
+    basic = base64.b64encode(f"{profile.client_id}:{key}".encode()).decode()
+    response = _request(
+        get,
+        url,
+        {"Authorization": f"Basic {basic}", "Accept": "application/json"},
+    )
+    if response.status_code != 200:
+        return response.status_code, None
+    try:
+        payload = response.json()
+    except ValueError:
+        return response.status_code, None
+    token = payload.get("token") if isinstance(payload, dict) else None
+    return response.status_code, token if isinstance(token, str) and token else None
+
+
+def _request(get: CatalogGet | None, url: str, headers: dict[str, str]) -> CatalogResponse:
+    request = get or _httpx_get
+    try:
+        return request(url, headers=headers, timeout=30.0)
+    except httpx.HTTPError:
+        raise OnboardFailed("Could not reach Mimir.") from None
+
+
+def _digest_header(response: CatalogResponse) -> str | None:
+    headers = getattr(response, "headers", None)
+    if not isinstance(headers, Mapping):
+        return None
+    value = headers.get("Docker-Content-Digest", headers.get("docker-content-digest"))
+    if isinstance(value, str) and len(value) == 71 and value.startswith("sha256:"):
+        return value
+    return None
+
+
 def _httpx_get(url: str, **kwargs: Any) -> CatalogResponse:
     return httpx.get(url, **kwargs)
 
@@ -114,7 +226,10 @@ def pull_brains(
         reference = f"{profile.host}/{repository}"
         plan_args = _dist("plan-pull", config, name, reference, profile)
         plan = _vitruvio(execute, profile, key, plan_args, cwd=root)
-        noop = _data(plan).get("is_noop") is True
+        live = latest_manifest_digest(profile, key, repository, get=get)
+        stored = previous.get(repository, {}).get("digest")
+        diverged = isinstance(live, str) and isinstance(stored, str) and stored != live
+        noop = False if diverged else _data(plan).get("is_noop") is True
         if not noop:
             pull_args = _dist("pull", config, name, reference, profile)
             _vitruvio(execute, profile, key, pull_args, cwd=root)
@@ -140,7 +255,7 @@ def pull_brains(
                 "The lock was not updated. An Ethicompass signer publishes a governed copy. "
                 "Pass --allow-ungoverned to keep an ungoverned brain anyway."
             )
-        recorded = _manifest_digest(plan) or digest
+        recorded = live or _manifest_digest(plan) or digest
         previous[repository] = {
             "version": version,
             "digest": recorded,

@@ -36,6 +36,7 @@ def pull_images(
     host: str,
     *,
     key: str,
+    client_id: str = "",
     channel: Channel = "release",
     resolve: Resolver | None = None,
     docker: Runner = run,
@@ -50,7 +51,7 @@ def pull_images(
     try:
         pinned = pin(channel, resolve or imagetools(docker), overrides)
     except ResolveFailed as error:
-        raise OnboardFailed(redact(str(error), key)) from None
+        raise OnboardFailed(redact(str(error), key, username=client_id)) from None
     target_platform = platform or host_platform_name()
     foreign = foreign_images(pinned, target_platform)
     if foreign:
@@ -63,7 +64,7 @@ def pull_images(
         reference = pinned.image(name).pinned
         result = docker(["docker", "pull", reference])
         if result.returncode != 0:
-            detail = redact((result.stderr or result.stdout or "").strip(), key)
+            detail = redact((result.stderr or result.stdout or "").strip(), key, username=client_id)
             message = (
                 f"{name}: docker pull failed. The lock was not written. "
                 "Run proof login if this host is Mimir."

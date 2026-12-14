@@ -97,6 +97,7 @@ def login(
         chosen_actor = _prompt("Actor", actor or (existing.actor if existing else None))
         key = _prompt("Mimir API key", None, secret=True)
         profile = Profile(registry=chosen_registry, client_id=chosen_id, actor=chosen_actor)
+        brains.confirm_credentials(profile, key)
         docker_helper.install_helper()
         docker_helper.configure_helper(profile.host, insecure=profile.insecure)
         save_profile(profile, key)
@@ -192,7 +193,9 @@ def pull(
         if do_brains:
             report["brains"] = brains.pull_brains(profile, key, allow_ungoverned=allow_ungoverned)
         if do_images:
-            pinned = images.pull_images(profile.host, key=key, channel=chosen)
+            pinned = images.pull_images(
+                profile.host, key=key, client_id=profile.client_id, channel=chosen
+            )
             report["images"] = {
                 "channel": pinned.channel,
                 "images": {
