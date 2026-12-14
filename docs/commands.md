@@ -1,9 +1,10 @@
 # proof commands
 
-What each `proof` command does, in detail. The [README](../README.md) is only the install and the
-first three commands. The [operator runbook](runbook-dgx-spark.md) is the appliance path, from a
-fresh DGX Spark to an exported engagement. Working on this repository is in
-[develop.md](develop.md). Decisions are in [adr/](adr/).
+What each `proof` command does, in detail. The [README](../README.md) is only the install,
+`proof init`, `proof pull`, `proof ask`, and `proof stack up`. The
+[operator runbook](runbook-dgx-spark.md) is the appliance path, from a fresh DGX Spark to an
+exported engagement. Working on this repository is in [develop.md](develop.md). Decisions are in
+[adr/](adr/).
 
 ## What proof is
 
@@ -34,6 +35,7 @@ given release. A host with no route to GitHub is covered in the runbook.
 | `proof init` | Invited-developer start: Vitruvio, Mimir login, governed brains, release images |
 | `proof login` / `proof logout` / `proof whoami` | Store, delete or show the Mimir client. The key is never printed |
 | `proof pull` | Update brains and release images from Mimir |
+| `proof ask` | Ask the local Yield and Lens brains. Does not contact Mimir |
 | `proof version` | Versions of proof and the host |
 | `proof models` | Serves the models of a manifest with vLLM, within a memory budget |
 | `proof doctor` | Probes every model the way runs use it, and the stack with `--stack` |
@@ -92,6 +94,27 @@ The check is `vitruvio auth status` on every pull, including one that transfers 
 A trust root is a non-empty object. This command does not pin which key signed it.
 `proof init` with the same registry, client id, and actor as the stored login does not ask
 again. An `http` origin is accepted only for loopback.
+
+## Ask the brains
+
+`proof ask` searches the local Yield and Lens brains. It does not contact Mimir and it does not
+send the API key to Vitruvio. With no `--brain` it runs `vitruvio compound search` over `yield`
+and `lens`. `--brain yield` or `--brain lens` runs `vitruvio query search` on that one brain.
+`mimir` is pulled with the others and is not searched here. Each match prints the brain, a title
+taken from the block, the block id, and a source locator when the block cites one. `--json`
+prints the same fields for an agent. At most eight matches are returned.
+
+```sh
+proof ask "What is a run spec?"
+proof ask "What is a run spec?" --brain yield
+proof ask "What is a run spec?" --json
+```
+
+Not logged in, the command exits 2 and says to run `proof init`. The brains missing from
+`$PROOF_HOME/brains/vitruvio.toml`, it exits 2 and says to run `proof pull`.
+
+`npx skills add ethicompass/proof-headless` installs `skills/proof-setup`, `skills/proof-ask`,
+and `skills/proof-run` for a coding agent.
 
 `proof stack pin` with no Mimir profile still resolves `channels.yaml`, which names ghcr.
 After `proof pull`, the lock names Mimir, and `proof stack up` pulls that lock.
