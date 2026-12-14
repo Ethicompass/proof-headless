@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -274,5 +275,7 @@ def test_ensure_vitruvio_does_not_install_when_the_command_works() -> None:
 def test_init_help_mentions_no_default_registry() -> None:
     result = runner.invoke(app, ["init", "--help"])
     assert result.exit_code == 0
-    assert "--registry" in result.output
-    assert "mimir-production" not in result.output
+    # Rich colors each dash of a long option separately when color is forced, as in CI.
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    assert "--registry" in plain
+    assert "mimir-production" not in plain
