@@ -31,8 +31,18 @@ def run(
     )
 
 
-def redact(text: str, secret: str) -> str:
-    """Drop `secret` from text that might be shown. An empty secret matches nothing."""
+def redact(text: str, secret: str, *, username: str = "") -> str:
+    """Drop `secret` from text that might be shown. An empty secret matches nothing.
+
+    Also drops the base64 form of `username:secret`, which is the HTTP Basic value a
+    registry error can echo.
+    """
     if not secret:
         return text
-    return text.replace(secret, "***")
+    cleaned = text.replace(secret, "***")
+    if username:
+        import base64
+
+        basic = base64.b64encode(f"{username}:{secret}".encode()).decode()
+        cleaned = cleaned.replace(basic, "***")
+    return cleaned

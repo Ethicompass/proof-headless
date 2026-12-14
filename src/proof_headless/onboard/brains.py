@@ -7,6 +7,7 @@ A brain whose `auth status` has no trust root is refused.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from collections.abc import Callable, Mapping
@@ -24,7 +25,12 @@ BRAINS: tuple[tuple[str, str], ...] = (
     ("ethicompass-lens", "lens"),
     ("mimir-brain", "mimir"),
 )
-PROJECT = "proof-brains"
+
+
+def _project_name(root: Path) -> str:
+    """One name per brain directory, so two `PROOF_HOME`s do not share a Vitruvio project."""
+    suffix = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]
+    return f"proof-{suffix}"
 
 
 class CatalogResponse(Protocol):
@@ -105,69 +111,20 @@ def pull_brains(
         if not isinstance(digest, str) or not isinstance(version, str):
             raise OnboardFailed(f"{repository}: the catalog item has no version or digest.")
         _ensure_brain(execute, root, config, profile, name, repository)
-        stored = previous.get(repository, {})
-        if stored.get("digest") == digest:
-            _vitruvio(
-                execute,
-                profile,
-                key,
-                ["brain", "verify", "--config", str(config), "--brain", name, "--json"],
-                cwd=root,
-            )
-            rows.append(
-                _row(
-                    repository,
-                    name,
-                    version,
-                    digest,
-                    governed=stored.get("governed") == "true",
-                    transferred=False,
-                )
-            )
-            continue
         reference = f"{profile.host}/{repository}"
-        _vitruvio(
-            execute,
-            profile,
-            key,
-            [
-                "dist",
-                "plan-pull",
-                "--config",
-                str(config),
-                "--brain",
-                name,
-                reference,
-                "--tag",
-                "latest",
-                "--json",
-            ],
-            cwd=root,
-        )
-        _vitruvio(
-            execute,
-            profile,
-            key,
-            [
-                "dist",
-                "pull",
-                "--config",
-                str(config),
-                "--brain",
-                name,
-                reference,
-                "--tag",
-                "latest",
-                "--json",
-            ],
-            cwd=root,
-        )
+        plan_args = _dist("plan-pull", config, name, reference, profile)
+        plan = _vitruvio(execute, profile, key, plan_args, cwd=root)
+        noop = _data(plan).get("is_noop") is True
+        if not noop:
+            pull_args = _dist("pull", config, name, reference, profile)
+            _vitruvio(execute, profile, key, pull_args, cwd=root)
         _vitruvio(
             execute,
             profile,
             key,
             ["brain", "verify", "--config", str(config), "--brain", name, "--json"],
             cwd=root,
+            credentials=False,
         )
         status = _vitruvio(
             execute,
@@ -176,22 +133,44 @@ def pull_brains(
             ["auth", "status", "--config", str(config), "--brain", name, "--json"],
             cwd=root,
         )
-        if not _governed(status) and not allow_ungoverned:
+        governed = _governed(status)
+        if not governed and not allow_ungoverned:
             raise OnboardFailed(
-                f"{repository}: the pulled brain has no trust root, so it is not governed. "
-                "Nothing was recorded for it. An Ethicompass signer publishes a governed copy. "
+                f"{repository}: the brain has no trust root, so it is not governed. "
+                "The lock was not updated. An Ethicompass signer publishes a governed copy. "
                 "Pass --allow-ungoverned to keep an ungoverned brain anyway."
             )
-        governed = _governed(status)
+        recorded = _manifest_digest(plan) or digest
         previous[repository] = {
             "version": version,
-            "digest": digest,
+            "digest": recorded,
+            "catalog_digest": digest,
             "brain": name,
             "governed": "true" if governed else "false",
         }
         _write_lock(brains_lock(), previous)
-        rows.append(_row(repository, name, version, digest, governed=governed, transferred=True))
+        rows.append(
+            _row(repository, name, version, recorded, governed=governed, transferred=not noop)
+        )
     return rows
+
+
+def _dist(command: str, config: Path, name: str, reference: str, profile: Profile) -> list[str]:
+    args = [
+        "dist",
+        command,
+        "--config",
+        str(config),
+        "--brain",
+        name,
+        reference,
+        "--tag",
+        "latest",
+    ]
+    if profile.insecure:
+        args.append("--insecure")
+    args.append("--json")
+    return args
 
 
 def _row(
@@ -219,7 +198,7 @@ def _ensure_project(
     if config.is_file():
         return
     result = execute(
-        ["vitruvio", "--actor", profile.actor, "project", "init", PROJECT],
+        ["vitruvio", "--actor", profile.actor, "project", "init", _project_name(root)],
         cwd=root,
     )
     if result.returncode != 0 or not config.is_file():
@@ -263,31 +242,71 @@ def _vitruvio(
     args: list[str],
     *,
     cwd: Path,
+    credentials: bool = True,
 ) -> dict[str, Any]:
-    env = dict(os.environ)
-    env["VITRUVIO_REGISTRY_USERNAME"] = profile.client_id
-    env["VITRUVIO_REGISTRY_TOKEN"] = key
     command = ["vitruvio", "--actor", profile.actor, *args]
-    result = execute(command, env=env, cwd=cwd)
     if key in command:
         raise OnboardFailed("Refusing to run Vitruvio with the API key in its arguments.")
-    stdout = redact(result.stdout or "", key)
-    if result.returncode != 0:
-        raise OnboardFailed(f"vitruvio {' '.join(args[:2])} failed.")
+    env = dict(os.environ)
+    if credentials:
+        env["VITRUVIO_REGISTRY_USERNAME"] = profile.client_id
+        env["VITRUVIO_REGISTRY_TOKEN"] = key
+    else:
+        env.pop("VITRUVIO_REGISTRY_TOKEN", None)
+        env.pop("VITRUVIO_REGISTRY_USERNAME", None)
+        env.pop("MIMIR_API_KEY", None)
+    result = execute(command, env=env, cwd=cwd)
+    stdout = redact(result.stdout or "", key, username=profile.client_id)
+    payload: dict[str, Any] | None
     try:
-        payload = json.loads(stdout)
+        loaded = json.loads(stdout)
+        payload = loaded if isinstance(loaded, dict) else None
     except json.JSONDecodeError:
-        raise OnboardFailed(f"vitruvio {' '.join(args[:2])} did not return JSON.") from None
-    if not isinstance(payload, dict) or payload.get("ok") is not True:
-        raise OnboardFailed(f"vitruvio {' '.join(args[:2])} reported a failure.")
+        payload = None
+    failed = result.returncode != 0 or payload is None or payload.get("ok") is not True
+    if failed:
+        detail = _failure_text(payload, key, profile.client_id)
+        label = " ".join(args[:2])
+        message = f"vitruvio {label} failed."
+        if detail:
+            message = f"{message} {detail}"
+        raise OnboardFailed(message)
+    assert payload is not None
     return payload
 
 
+def _failure_text(payload: dict[str, Any] | None, key: str, username: str) -> str:
+    if not isinstance(payload, dict):
+        return ""
+    error = payload.get("error")
+    if not isinstance(error, dict):
+        return ""
+    parts = [error.get("code"), error.get("message"), error.get("hint")]
+    text = " ".join(str(part) for part in parts if isinstance(part, str) and part)
+    return redact(text, key, username=username)
+
+
+def _data(payload: Mapping[str, Any]) -> Mapping[str, Any]:
+    data = payload.get("data")
+    return data if isinstance(data, dict) else {}
+
+
+def _manifest_digest(payload: Mapping[str, Any]) -> str | None:
+    """The OCI digest a dist command reported, when it reported one."""
+    digest = _data(payload).get("digest")
+    if isinstance(digest, str) and len(digest) == 71 and digest.startswith("sha256:"):
+        return digest
+    return None
+
+
 def _governed(status: Mapping[str, Any]) -> bool:
-    data = status.get("data")
-    if not isinstance(data, dict):
-        return False
-    return data.get("trust_root") is not None
+    """A trust root is a non-empty object or a non-empty string. Null, "", {}, and 0 are not."""
+    root = _data(status).get("trust_root")
+    if isinstance(root, dict):
+        return len(root) > 0
+    if isinstance(root, str):
+        return bool(root.strip())
+    return False
 
 
 def _load_lock(path: Path) -> dict[str, dict[str, str]]:

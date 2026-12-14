@@ -16,7 +16,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from proof_headless.onboard.profile import docker_config_file, load_profile, read_key
+from proof_headless.onboard.profile import OnboardFailed, docker_config_file, load_profile, read_key
 
 
 def helper_dir() -> Path:
@@ -36,23 +36,39 @@ def install_helper(directory: Path | None = None) -> Path:
     return path
 
 
-def configure_helper(host: str, config_path: Path | None = None) -> None:
+def configure_helper(host: str, config_path: Path | None = None, *, insecure: bool = False) -> None:
     """Point Docker at the helper for `host`, leaving every other registry alone."""
     path = config_path or docker_config_file()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    data: dict[str, Any] = {}
-    if path.exists() and path.read_text().strip():
-        loaded = json.loads(path.read_text())
-        if isinstance(loaded, dict):
-            data = loaded
+    data = _read_config(path)
     helpers = data.get("credHelpers")
     if not isinstance(helpers, dict):
         helpers = {}
     helpers[host] = "proof"
     helpers[f"https://{host}"] = "proof"
+    if insecure:
+        helpers[f"http://{host}"] = "proof"
     data["credHelpers"] = helpers
-    path.write_text(json.dumps(data, indent=2) + "\n")
-    path.chmod(0o600)
+    _write_config(path, data)
+
+
+def _read_config(path: Path) -> dict[str, Any]:
+    if not path.exists() or not path.read_text().strip():
+        return {}
+    try:
+        loaded = json.loads(path.read_text())
+    except json.JSONDecodeError as error:
+        raise OnboardFailed(f"{path} is not valid JSON ({error}).", code=2) from None
+    if not isinstance(loaded, dict):
+        raise OnboardFailed(f"{path} is not a JSON object.", code=2)
+    return loaded
+
+
+def _write_config(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(data, indent=2) + "\n")
+    temporary.chmod(0o600)
+    os.replace(temporary, path)
 
 
 def remove_helper(host: str, config_path: Path | None = None) -> None:
@@ -60,16 +76,20 @@ def remove_helper(host: str, config_path: Path | None = None) -> None:
     path = config_path or docker_config_file()
     if not path.exists() or not path.read_text().strip():
         return
-    loaded = json.loads(path.read_text())
-    if not isinstance(loaded, dict):
-        return
+    loaded = _read_config(path)
     helpers = loaded.get("credHelpers")
     if not isinstance(helpers, dict):
         return
     helpers.pop(host, None)
     helpers.pop(f"https://{host}", None)
+    helpers.pop(f"http://{host}", None)
     loaded["credHelpers"] = helpers
-    path.write_text(json.dumps(loaded, indent=2) + "\n")
+    _write_config(path, loaded)
+
+
+def helper_on_path() -> bool:
+    """Whether Docker can find `docker-credential-proof`."""
+    return str(helper_dir()) in os.environ.get("PATH", "").split(os.pathsep)
 
 
 def lookup_credential(server: str) -> dict[str, str] | None:
