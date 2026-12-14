@@ -23,6 +23,7 @@ from proof_headless.onboard.profile import (
     read_key,
     save_profile,
 )
+from proof_headless.secrets import SecretsFileExposed
 from proof_headless.stack.lock import Channel
 
 
@@ -31,12 +32,38 @@ def _fail(error: OnboardFailed) -> NoReturn:
     raise typer.Exit(error.code)
 
 
+def secret_from_environment(*, interactive: bool) -> str | None:
+    """`MIMIR_API_KEY` is read only when nobody is at the terminal to type the key."""
+    if interactive:
+        return None
+    value = os.environ.get("MIMIR_API_KEY")
+    return value or None
+
+
+def needs_login(
+    profile: Profile | None,
+    key: str | None,
+    *,
+    registry: str | None,
+    client_id: str | None,
+    actor: str | None,
+) -> bool:
+    """Whether `init` must ask for a key. The same flags as the stored profile do not."""
+    if profile is None or not key:
+        return True
+    same_registry = not registry or registry.rstrip("/") == profile.registry.rstrip("/")
+    same_client = not client_id or client_id == profile.client_id
+    same_actor = not actor or actor == profile.actor
+    return not (same_registry and same_client and same_actor)
+
+
 def _prompt(label: str, current: str | None, *, secret: bool = False) -> str:
     if current:
         return current
     if secret:
-        if os.environ.get("MIMIR_API_KEY"):
-            return os.environ["MIMIR_API_KEY"]
+        found = secret_from_environment(interactive=sys.stdin.isatty())
+        if found:
+            return found
         if sys.stdin.isatty():
             value = typer.prompt(label, hide_input=True)
             return str(value)
@@ -70,22 +97,34 @@ def login(
         chosen_actor = _prompt("Actor", actor or (existing.actor if existing else None))
         key = _prompt("Mimir API key", None, secret=True)
         profile = Profile(registry=chosen_registry, client_id=chosen_id, actor=chosen_actor)
-        save_profile(profile, key)
         docker_helper.install_helper()
-        docker_helper.configure_helper(profile.host)
-    except OnboardFailed as error:
-        _fail(error)
+        docker_helper.configure_helper(profile.host, insecure=profile.insecure)
+        save_profile(profile, key)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
+    if profile.insecure:
+        err.print("[warn]This origin is plain HTTP on loopback. The API key is not on TLS.[/warn]")
+    if not docker_helper.helper_on_path():
+        err.print(
+            f"[warn]{docker_helper.helper_dir()} is not on PATH. "
+            "Docker cannot run docker-credential-proof until it is.[/warn]"
+        )
     err.print(f"[ok]Logged in.[/ok] {profile.host} as {profile.client_id}")
 
 
 def logout() -> None:
     """Delete the local Mimir key. This does not revoke it at Mimir."""
     try:
-        profile = delete_credentials()
+        profile, warning = delete_credentials()
         if profile is not None:
             docker_helper.remove_helper(profile.host)
-    except OnboardFailed as error:
-        _fail(error)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
+    if warning:
+        err.print(f"[warn]{warning}[/warn]")
+    if profile is None and warning is None:
+        err.print("Not logged in. Nothing was removed.")
+        return
     err.print("[ok]Logged out.[/ok] The key was removed from this machine. Mimir was not told.")
 
 
@@ -96,13 +135,15 @@ def whoami(
     try:
         profile = load_profile()
         key = read_key()
-    except OnboardFailed as error:
-        _fail(error)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
+    if profile is None:
+        _fail(OnboardFailed("Not logged in. Run proof login.", code=2))
     facts: dict[str, str] = {
-        "registry": profile.registry if profile else "",
-        "host": profile.host if profile else "",
-        "client_id": profile.client_id if profile else "",
-        "actor": profile.actor if profile else "",
+        "registry": profile.registry,
+        "host": profile.host,
+        "client_id": profile.client_id,
+        "actor": profile.actor,
         "key": "present" if key else "absent",
     }
     if as_json:
@@ -131,7 +172,10 @@ def pull(
     allow_ungoverned: bool = typer.Option(
         False,
         "--allow-ungoverned",
-        help="Keep a brain whose trust root is null. Default: refuse it.",
+        help=(
+            "Keep a brain with no trust root. Default: refuse it. "
+            "A trust root is a non-empty object. This command does not pin the signer."
+        ),
     ),
     as_json: bool = typer.Option(False, "--json", help="Print the result as JSON."),
 ) -> None:
@@ -159,8 +203,8 @@ def pull(
                     for name in pinned.images
                 },
             }
-    except OnboardFailed as error:
-        _fail(error)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
     if as_json:
         out.print_json(json.dumps(report))
         return
@@ -186,7 +230,9 @@ def init(
     try:
         state = vitruvio_install.ensure_vitruvio()
         err.print(f"[ok]vitruvio[/ok] {state}")
-        if load_profile() is None or read_key() is None or registry or client_id or actor:
+        if needs_login(
+            load_profile(), read_key(), registry=registry, client_id=client_id, actor=actor
+        ):
             login(registry=registry, client_id=client_id, actor=actor)
         pull(
             only_brains=False,
@@ -195,8 +241,8 @@ def init(
             allow_ungoverned=allow_ungoverned,
             as_json=False,
         )
-    except OnboardFailed as error:
-        _fail(error)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
     err.print("[ok]Ready.[/ok] proof stack up, then proof doctor --no-models --stack")
 
 
@@ -220,7 +266,7 @@ def docker_credential(
             return
         if action in {"store", "erase"}:
             return
-    except OnboardFailed as error:
-        _fail(error)
+    except (OnboardFailed, SecretsFileExposed) as error:
+        _fail(error if isinstance(error, OnboardFailed) else OnboardFailed(str(error), code=2))
     err.print(f"docker-credential action {action!r} is not get, store, erase, or list")
     raise typer.Exit(1)

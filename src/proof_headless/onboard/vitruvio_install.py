@@ -15,16 +15,26 @@ from proof_headless.onboard.process import Command, run
 from proof_headless.onboard.profile import OnboardFailed
 
 INSTALL_URL = "https://vitruvio.sh/install.sh"
+# A reviewed pin. The installer otherwise takes whatever GitHub calls the latest release.
+VITRUVIO_VERSION = "v0.32.1"
+_HIDDEN = ("MIMIR_API_KEY", "VITRUVIO_REGISTRY_TOKEN", "VITRUVIO_REGISTRY_USERNAME")
 Runner = Callable[..., Command]
+
+
+def installer_env() -> dict[str, str]:
+    """The installer environment: a pinned release, and no Mimir credential."""
+    env = {name: value for name, value in os.environ.items() if name not in _HIDDEN}
+    env["VITRUVIO_EXTRAS"] = "keyring"
+    env["VITRUVIO_VERSION"] = VITRUVIO_VERSION
+    return env
 
 
 def install_vitruvio(execute: Runner = run) -> None:
     """Download the official installer and run it with the keyring extra."""
-    downloaded = execute(["curl", "-fsSL", INSTALL_URL])
+    env = installer_env()
+    downloaded = execute(["curl", "-fsSL", INSTALL_URL], env=env)
     if downloaded.returncode != 0 or not downloaded.stdout:
         raise OnboardFailed(f"Could not download the Vitruvio installer from {INSTALL_URL}.")
-    env = dict(os.environ)
-    env["VITRUVIO_EXTRAS"] = "keyring"
     ran = execute(["sh"], env=env, input_text=downloaded.stdout)
     if ran.returncode != 0:
         raise OnboardFailed("The Vitruvio installer failed. Its output was not a secret.")

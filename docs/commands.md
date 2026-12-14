@@ -22,12 +22,14 @@ proof pull --images --channel release
 proof logout                          # deletes the local key. Mimir is not told.
 ```
 
-The key is asked with echo off, or taken from `MIMIR_API_KEY` when stdin is not a terminal.
+The key is asked with echo off. `MIMIR_API_KEY` is used only when stdin is not a terminal.
 It is written to `$PROOF_HOME/mimir.key` (mode 600). The origin, client id, and actor go to
 `$PROOF_HOME/registry.toml`. Docker learns the host through `docker-credential-proof`, which
 reads that key file. A brain with no trust root is refused unless `--allow-ungoverned`.
-A second pull of a brain whose catalog digest is unchanged verifies it locally and does not
-transfer it again.
+The check is `vitruvio auth status` on every pull, including one that transfers nothing.
+A trust root is a non-empty object. This command does not pin which key signed it.
+`proof init` with the same registry, client id, and actor as the stored login does not ask
+again. An `http` origin is accepted only for loopback.
 
 `proof stack pin` with no Mimir profile still resolves `channels.yaml`, which names ghcr.
 After `proof pull`, the lock names Mimir, and `proof stack up` pulls that lock.

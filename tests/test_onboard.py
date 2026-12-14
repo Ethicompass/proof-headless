@@ -13,6 +13,7 @@ from typer.testing import CliRunner
 
 from proof_headless.cli import app
 from proof_headless.onboard import brains, docker_helper, images
+from proof_headless.onboard.commands import needs_login, secret_from_environment
 from proof_headless.onboard.profile import (
     OnboardFailed,
     Profile,
@@ -21,7 +22,11 @@ from proof_headless.onboard.profile import (
     read_key,
     save_profile,
 )
-from proof_headless.onboard.vitruvio_install import ensure_vitruvio
+from proof_headless.onboard.vitruvio_install import (
+    VITRUVIO_VERSION,
+    ensure_vitruvio,
+    install_vitruvio,
+)
 from proof_headless.stack.pin import Resolved
 
 runner = CliRunner()
@@ -64,10 +69,14 @@ def profile() -> Profile:
 class Vitruvio:
     """A stand-in that writes the project files a real Vitruvio would, and records argv."""
 
-    def __init__(self, *, trust_root: object = {"quorum": 1}) -> None:
+    def __init__(
+        self, *, trust_root: object = {"quorum": 1}, noop: bool = False, fail: str | None = None
+    ) -> None:
         self.calls: list[list[str]] = []
         self.envs: list[Mapping[str, str] | None] = []
         self.trust_root = trust_root
+        self.noop = noop
+        self.fail = fail
 
     def __call__(
         self,
@@ -90,10 +99,15 @@ class Vitruvio:
             if "add" in args:
                 name = args[args.index("add") + 1]
                 config.write_text(config.read_text() + f"\n[brains.{name}]\n")
+        if self.fail and "plan-pull" in args:
+            body = json.dumps(
+                {"ok": False, "error": {"code": "REGISTRY_FAILED", "message": self.fail}}
+            )
+            return subprocess.CompletedProcess(list(args), 9, body, "")
         payload: dict[str, object] = {"ok": True, "data": {}}
-        if args[1:3] == ["auth", "status"] or (
-            len(args) > 3 and "auth" in args and "status" in args
-        ):
+        if "plan-pull" in args:
+            payload = {"ok": True, "data": {"is_noop": self.noop, "digest": DIGEST}}
+        if "auth" in args and "status" in args:
             payload = {"ok": True, "data": {"trust_root": self.trust_root}}
         return subprocess.CompletedProcess(list(args), 0, json.dumps(payload), "")
 
@@ -163,7 +177,10 @@ def test_whoami_says_present_and_does_not_print_the_key() -> None:
     assert KEY not in result.output
 
 
-def test_logout_removes_the_key_and_not_the_brains_lock(tmp_path: Path) -> None:
+def test_logout_removes_the_key_and_not_the_brains_lock(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path / "docker"))
     save_profile(profile(), KEY)
     brains_lock = tmp_path / "home" / "brains.lock"
     brains_lock.write_text("{}\n")
@@ -192,23 +209,44 @@ def test_pull_brains_refuses_an_ungoverned_brain(tmp_path: Path) -> None:
     assert all(KEY not in arg for call in vitruvio.calls for arg in call)
 
 
-def test_pull_brains_skips_a_transfer_when_the_digest_is_unchanged(tmp_path: Path) -> None:
+def test_a_noop_plan_still_checks_the_trust_root(tmp_path: Path) -> None:
     save_profile(profile(), KEY)
     lock = {
         repo: {"version": "0", "digest": DIGEST, "brain": name, "governed": "true"}
         for repo, name in brains.BRAINS
     }
     (tmp_path / "home" / "brains.lock").write_text(json.dumps(lock))
-    vitruvio = Vitruvio()
+    vitruvio = Vitruvio(noop=True)
     rows = brains.pull_brains(profile(), KEY, get=lambda *a, **k: catalog(), execute=vitruvio)
     assert [row["transferred"] for row in rows] == [False, False, False]
-    assert not any(
-        call[1:3] == ["dist", "pull"]
-        or (len(call) > 4 and "dist" in call and "pull" in call and "plan-pull" not in call)
-        for call in vitruvio.calls
-    )
-    dist_pulls = [call for call in vitruvio.calls if "pull" in call and "plan-pull" not in call]
-    assert dist_pulls == []
+    assert any("status" in call for call in vitruvio.calls)
+    assert not any("pull" in call and "plan-pull" not in call for call in vitruvio.calls)
+
+
+def test_a_cached_lock_cannot_hide_a_missing_trust_root() -> None:
+    save_profile(profile(), KEY)
+    vitruvio = Vitruvio(trust_root=None, noop=True)
+    with pytest.raises(OnboardFailed, match="trust root"):
+        brains.pull_brains(profile(), KEY, get=lambda *a, **k: catalog(), execute=vitruvio)
+    assert any("status" in call for call in vitruvio.calls)
+
+
+def test_an_empty_trust_root_is_not_governed() -> None:
+    save_profile(profile(), KEY)
+    roots: tuple[object, ...] = ("", {}, 0)
+    for root in roots:
+        vitruvio = Vitruvio(trust_root=root)
+        with pytest.raises(OnboardFailed, match="trust root"):
+            brains.pull_brains(profile(), KEY, get=lambda *a, **k: catalog(), execute=vitruvio)
+
+
+def test_a_vitruvio_failure_shows_the_envelope_without_the_key() -> None:
+    save_profile(profile(), KEY)
+    vitruvio = Vitruvio(fail=f"registry said {KEY}")
+    with pytest.raises(OnboardFailed, match="REGISTRY_FAILED") as raised:
+        brains.pull_brains(profile(), KEY, get=lambda *a, **k: catalog(), execute=vitruvio)
+    assert KEY not in str(raised.value)
+    assert "registry said" in str(raised.value)
 
 
 def test_pull_brains_passes_the_key_in_the_environment_not_argv() -> None:
@@ -279,3 +317,81 @@ def test_init_help_mentions_no_default_registry() -> None:
     plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
     assert "--registry" in plain
     assert "mimir-production" not in plain
+
+
+def test_the_key_is_not_an_argument_even_before_the_process_starts(tmp_path: Path) -> None:
+    def execute(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise AssertionError("ran")
+
+    with pytest.raises(OnboardFailed, match="arguments"):
+        brains._vitruvio(
+            execute,
+            profile(),
+            KEY,
+            ["dist", "pull", KEY],
+            cwd=tmp_path,
+        )
+
+
+def test_installer_environment_drops_the_key_and_pins_the_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MIMIR_API_KEY", KEY)
+    seen: dict[str, str] = {}
+
+    def execute(args: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        env = kwargs.get("env")
+        assert isinstance(env, dict)
+        if args == ["sh"]:
+            seen.update(env)
+            return subprocess.CompletedProcess(list(args), 0, "", "")
+        return subprocess.CompletedProcess(list(args), 0, "echo ok\n", "")
+
+    install_vitruvio(execute)
+    assert KEY not in seen.values()
+    assert seen["VITRUVIO_VERSION"] == VITRUVIO_VERSION
+
+
+def test_http_off_loopback_is_refused() -> None:
+    remote = Profile(
+        registry="http://registry.example", client_id=profile().client_id, actor="dev@example.com"
+    )
+    with pytest.raises(OnboardFailed, match="https"):
+        save_profile(remote, KEY)
+
+
+def test_a_world_readable_profile_still_loses_its_key(tmp_path: Path) -> None:
+    save_profile(profile(), KEY)
+    registry = tmp_path / "home" / "registry.toml"
+    registry.chmod(0o644)
+    result = runner.invoke(app, ["logout"])
+    assert result.exit_code == 0, result.output
+    assert read_key() is None
+    assert not registry.exists()
+
+
+def test_a_broken_docker_config_is_an_error_not_a_traceback(tmp_path: Path) -> None:
+    path = tmp_path / "config.json"
+    path.write_text("{")
+    with pytest.raises(OnboardFailed, match="JSON"):
+        docker_helper.configure_helper(HOST, path)
+
+
+def test_the_environment_key_is_ignored_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MIMIR_API_KEY", KEY)
+    assert secret_from_environment(interactive=True) is None
+    assert secret_from_environment(interactive=False) == KEY
+
+
+def test_the_same_login_flags_do_not_ask_again() -> None:
+    stored = profile()
+    assert not needs_login(
+        stored, KEY, registry=stored.registry, client_id=stored.client_id, actor=stored.actor
+    )
+    assert needs_login(stored, KEY, registry="https://other.example", client_id=None, actor=None)
+
+
+def test_whoami_without_a_login_exits_nonzero() -> None:
+    result = runner.invoke(app, ["whoami"])
+    assert result.exit_code == 2
+    assert "Not logged in" in result.output

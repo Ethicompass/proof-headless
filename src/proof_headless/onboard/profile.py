@@ -46,6 +46,11 @@ class Profile:
         """The registry host Docker and Vitruvio log in to, including a non-default port."""
         return registry_host(self.registry)
 
+    @property
+    def insecure(self) -> bool:
+        """Plain HTTP is allowed only for loopback, and Vitruvio must be told so."""
+        return urlparse(self.registry).scheme == "http"
+
 
 def registry_file() -> Path:
     """`$PROOF_HOME/registry.toml`."""
@@ -84,6 +89,9 @@ def registry_host(registry: str) -> str:
         )
     if parsed.username or parsed.password:
         raise OnboardFailed("The registry URL must not carry a username or a password.", code=2)
+    host = parsed.hostname.lower()
+    if parsed.scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
+        raise OnboardFailed("Refusing an http origin that is not loopback. Use https.", code=2)
     port = f":{parsed.port}" if parsed.port else ""
     return f"{parsed.hostname}{port}"
 
@@ -161,14 +169,46 @@ def read_key() -> str | None:
     return key
 
 
-def delete_credentials() -> Profile | None:
-    """Remove the key and the profile. Return the profile that was there, so logout can
-    drop the Docker helper entry for its host. Brains and the image lock stay."""
-    profile = load_profile() if registry_file().exists() else None
-    for path in (key_file(), registry_file()):
+def delete_credentials() -> tuple[Profile | None, str | None]:
+    """Remove the key and the profile. Brains and the image lock stay.
+
+    A profile other users can read is still deleted, and the mode error is the second
+    value, so logout can remove the key before it reports the mode.
+    """
+    from proof_headless.secrets import SecretsFileExposed
+
+    warning: str | None = None
+    profile: Profile | None = None
+    registry = registry_file()
+    if registry.exists():
+        try:
+            check_private(registry)
+        except SecretsFileExposed as error:
+            warning = str(error)
+        profile = _read_profile(registry)
+    for path in (key_file(), registry):
         if path.exists():
             path.unlink()
-    return profile
+    return profile, warning
+
+
+def _read_profile(path: Path) -> Profile | None:
+    """Read a profile without the mode check. `load_profile` is the checked path."""
+    try:
+        raw = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    registry = raw.get("registry")
+    client_id = raw.get("client_id")
+    actor = raw.get("actor")
+    if not all(isinstance(value, str) and value for value in (registry, client_id, actor)):
+        return None
+    assert isinstance(registry, str) and isinstance(client_id, str) and isinstance(actor, str)
+    try:
+        registry_host(registry)
+    except OnboardFailed:
+        return None
+    return Profile(registry=registry, client_id=client_id, actor=actor)
 
 
 def key_is_private(path: Path) -> bool:

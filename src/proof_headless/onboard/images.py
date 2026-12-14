@@ -59,16 +59,19 @@ def pull_images(
             "Nothing was written.",
             code=2,
         )
-    target = lock_path or paths.default_lock()
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(locks.dump(pinned))
     for name in locks.IMAGES:
         reference = pinned.image(name).pinned
         result = docker(["docker", "pull", reference])
         if result.returncode != 0:
             detail = redact((result.stderr or result.stdout or "").strip(), key)
-            message = f"{name}: docker pull failed. Run proof login if this host is Mimir."
+            message = (
+                f"{name}: docker pull failed. The lock was not written. "
+                "Run proof login if this host is Mimir."
+            )
             if detail:
                 message = f"{message} {detail}"
             raise OnboardFailed(message)
+    target = lock_path or paths.default_lock()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(locks.dump(pinned))
     return pinned
