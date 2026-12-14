@@ -26,12 +26,16 @@ The key is prompted. It is not a flag. `proof pull` updates the brains and the r
 proof ask "What is a run spec?"
 ```
 
-`npx skills add ethicompass/proof-headless` installs the skills for your coding agent.
-
 ```sh
 proof stack up
 ```
 
 That starts Yield and Lens.
+
+## Skills
+
+`npx skills add ethicompass/proof-headless`
+
+`proof-setup` installs and logs in. `proof-ask` asks Yield and Lens. `proof-run` starts the stack.
 
 Every other command is in [docs/commands.md](docs/commands.md).
