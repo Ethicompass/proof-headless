@@ -17,6 +17,7 @@ from proof_headless.evidence import package
 from proof_headless.evidence.collect import Collector, Endpoints, NothingToExport
 from proof_headless.evidence.export import Refused, export
 from proof_headless.evidence.s3 import Credentials, Store
+from proof_headless.onboard.profile import read_key
 
 app = typer.Typer(help="Export and verify an engagement's evidence package.", no_args_is_help=True)
 
@@ -56,6 +57,9 @@ def export_command(
     Refused, and nothing written, when any value of the secrets file appears in any file."""
     try:
         held = secrets.values(paths.secrets_file())
+        mimir_key = read_key()
+        if mimir_key:
+            held = {**held, "MIMIR_API_KEY": mimir_key}
     except secrets.SecretsFileExposed as error:
         err.print(f"[fail]Refused.[/fail] {error}")
         raise typer.Exit(2) from None

@@ -3,6 +3,40 @@
 What each `proof` command does, in detail. The [README](../README.md) has the short version and
 the [operator runbook](runbook-dgx-spark.md) the order an engagement runs them in.
 
+## An invited developer
+
+`proof init` is the first command after `install.sh` when the host is a developer machine
+rather than the appliance. It installs Vitruvio from `https://vitruvio.sh/install.sh` when
+the command is missing, stores a Mimir client key, pulls the governed brains
+`yield-brain`, `ethicompass-lens`, and `mimir-brain` (tag `latest`) into
+`$PROOF_HOME/brains`, and pins the `release` channel. Yield and Lens image references in
+that channel are rewritten from `ghcr.io/ethicompass/` onto the Mimir host. The other
+images stay on the registries the channel names. `proof models` is not part of this path.
+
+```sh
+proof login --registry https://<mimir-host> --client-id <uuid> --actor <you@example.com>
+proof whoami                          # key: present. The key is never printed.
+proof pull                            # brains and release images; safe to re-run
+proof pull --brains
+proof pull --images --channel release
+proof logout                          # deletes the local key. Mimir is not told.
+```
+
+The key is asked with echo off. `MIMIR_API_KEY` is used only when stdin is not a terminal.
+`proof login` checks the key with `GET /api/v1/catalog` and the client id with
+`GET /api/v1/oci/token` before it writes anything. It is written to `$PROOF_HOME/mimir.key`
+(mode 600). The origin, client id, and actor go to `$PROOF_HOME/registry.toml`. Docker learns
+the host through `docker-credential-proof`, which reads that key file. A brain with no trust
+root is refused unless `--allow-ungoverned`. A later pull transfers again when the live
+`:latest` manifest digest differs from the lock, even if a plan says nothing changed.
+The check is `vitruvio auth status` on every pull, including one that transfers nothing.
+A trust root is a non-empty object. This command does not pin which key signed it.
+`proof init` with the same registry, client id, and actor as the stored login does not ask
+again. An `http` origin is accepted only for loopback.
+
+`proof stack pin` with no Mimir profile still resolves `channels.yaml`, which names ghcr.
+After `proof pull`, the lock names Mimir, and `proof stack up` pulls that lock.
+
 ## Serve the models
 
 The models a host serves are declared in a manifest (`manifests/dgx-spark/models.yaml` is the one
