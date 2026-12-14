@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.5](https://github.com/Ethicompass/proof-headless/compare/proof-headless-v0.1.4...proof-headless-v0.1.5) (2026-12-14)
+
+
+### Features
+
+* **cli:** add proof ask and the agent skills ([8e52b81](https://github.com/Ethicompass/proof-headless/commit/8e52b818df58709909d4ad8c26ddf888db47d49e))
+* **cli:** add proof ask for the local Yield and Lens brains ([ed55754](https://github.com/Ethicompass/proof-headless/commit/ed5575441aae106ec6e8caacc561543b206d5a68))
+* **cli:** add proof init, login, and pull for Mimir ([5f8c06f](https://github.com/Ethicompass/proof-headless/commit/5f8c06f9d1ffd507b549f1d33e7fd57e5bcad87b))
+
+
+### Bug Fixes
+
+* **cli:** check the trust root on every brain pull ([a101f7e](https://github.com/Ethicompass/proof-headless/commit/a101f7ee917ccdd296f30b3803c471b1f15f4a20))
+* **cli:** validate the client id before login stores a key ([983559b](https://github.com/Ethicompass/proof-headless/commit/983559bf0810192b94c526c5b816239afd946d8b))
+
 ## [0.1.4](https://github.com/Ethicompass/proof-headless/compare/proof-headless-v0.1.3...proof-headless-v0.1.4) (2026-11-13)
 
 
