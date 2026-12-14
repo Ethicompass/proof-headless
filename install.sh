@@ -108,9 +108,13 @@ main() {
     esac
     cat <<EOF
 
-Next:
+Next, for an invited developer (no ghcr token, no GPU):
+  proof init --registry <mimir-origin> --client-id <uuid> --actor <you@example.com>
+  proof stack up && proof doctor --no-models --stack
+
+Next, on the appliance, where models are served from a local GPU:
   proof secrets set HF_TOKEN       # gated weights (Llama Guard)
-  docker login ghcr.io             # Yield's and Lens's images are private
+  docker login ghcr.io             # until those images are published to Mimir
   proof models up && proof doctor
   proof stack pin --channel release && proof stack up --bundle <bundle>
 EOF

@@ -1,7 +1,123 @@
 # proof commands
 
-What each `proof` command does, in detail. The [README](../README.md) has the short version and
-the [operator runbook](runbook-dgx-spark.md) the order an engagement runs them in.
+What each `proof` command does, in detail. The [README](../README.md) is only the install,
+`proof init`, `proof pull`, `proof ask`, and `proof stack up`. The
+[operator runbook](runbook-dgx-spark.md) is the appliance path, from a fresh DGX Spark to an
+exported engagement. Working on this repository is in [develop.md](develop.md). Decisions are in
+[adr/](adr/).
+
+## What proof is
+
+`proof` runs an Ethi Proof engagement on one host. It serves the models with vLLM, brings up Yield
+and Lens, loads a client's bundle, runs the engagement and exports its evidence. Everything about
+a client arrives in a bundle
+([ADR 0001](adr/0001-the-appliance-is-generic-a-client-is-a-bundle.md)).
+
+`proof` with no command opens the interactive shell (`q` quits). Every command takes `--help`.
+
+Install on a machine that can reach GitHub:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Ethicompass/proof-headless/main/install.sh | sh
+```
+
+Or, with a copy of the repository already on the machine: `sh install.sh`. The script installs
+[uv](https://docs.astral.sh/uv/) if missing and `proof` in `~/.local/bin`, copies the DGX Spark
+models manifest to `~/.proof/models.yaml` and creates `~/.config/proof/secrets.env` (mode 600).
+Downloaded, the source lands in `~/src/proof-headless`, with the manifests and the example bundles.
+Run it again to upgrade; it keeps the manifest and the secrets. `PROOF_VERSION=<tag>` installs a
+given release. A host with no route to GitHub is covered in the runbook.
+
+## Command index
+
+| Command | What it does |
+|---|---|
+| `proof init` | Invited-developer start: Vitruvio, Mimir login, governed brains, release images |
+| `proof login` / `proof logout` / `proof whoami` | Store, delete or show the Mimir client. The key is never printed |
+| `proof pull` | Update brains and release images from Mimir |
+| `proof ask` | Ask the local Yield and Lens brains. Does not contact Mimir |
+| `proof version` | Versions of proof and the host |
+| `proof models` | Serves the models of a manifest with vLLM, within a memory budget |
+| `proof doctor` | Probes every model the way runs use it, and the stack with `--stack` |
+| `proof stack` | Brings up Yield, Lens and the brain registry from pinned images |
+| `proof secrets` | Sets a credential in the secrets file; lists names, never values |
+| `proof bundle` | Validates and loads a client bundle (see `examples/bundle-acme`) |
+| `proof spec render` | Renders Yield run specs from a bundle's run matrix and role bindings |
+| `proof spec plan` | Counts each spec's probes and traces with Yield's own generation |
+| `proof run` | Queues, watches and re-measures the runs |
+| `proof lens` | Makes sure every Yield run has its Lens result |
+| `proof evidence` | Exports and verifies the evidence package |
+
+The appliance order, which serves models and uses ghcr, is:
+
+```sh
+proof secrets set HF_TOKEN                           # once per secret; values never printed
+proof models up && proof doctor                      # serve the models and probe them
+docker login ghcr.io                                 # Yield's and Lens's images are private
+proof stack pin --channel release                    # pin the released images by digest
+proof stack up --bundle <bundle>                     # Yield, Lens and the brain registry
+proof bundle load <bundle>                           # catalogues, profile, brains
+proof spec render <bundle>                           # one Yield run spec per run
+proof spec plan <bundle>                             # probes and traces per run
+proof run queue <bundle> && proof run watch <bundle> # run the matrix
+proof lens status <client>                           # every run has its Lens result
+proof evidence export <client>                       # the checksummed evidence package
+```
+
+## An invited developer
+
+`proof init` is the first command after `install.sh` when the host is a developer machine
+rather than the appliance. It installs Vitruvio from `https://vitruvio.sh/install.sh` when
+the command is missing, stores a Mimir client key, pulls the governed brains
+`yield-brain`, `ethicompass-lens`, and `mimir-brain` (tag `latest`) into
+`$PROOF_HOME/brains`, and pins the `release` channel. Yield and Lens image references in
+that channel are rewritten from `ghcr.io/ethicompass/` onto the Mimir host. The other
+images stay on the registries the channel names. `proof models` is not part of this path.
+
+```sh
+proof login --registry https://<mimir-host> --client-id <uuid> --actor <you@example.com>
+proof whoami                          # key: present. The key is never printed.
+proof pull                            # brains and release images; safe to re-run
+proof pull --brains
+proof pull --images --channel release
+proof logout                          # deletes the local key. Mimir is not told.
+```
+
+The key is asked with echo off. `MIMIR_API_KEY` is used only when stdin is not a terminal.
+`proof login` checks the key with `GET /api/v1/catalog` and the client id with
+`GET /api/v1/oci/token` before it writes anything. It is written to `$PROOF_HOME/mimir.key`
+(mode 600). The origin, client id, and actor go to `$PROOF_HOME/registry.toml`. Docker learns
+the host through `docker-credential-proof`, which reads that key file. A brain with no trust
+root is refused unless `--allow-ungoverned`. A later pull transfers again when the live
+`:latest` manifest digest differs from the lock, even if a plan says nothing changed.
+The check is `vitruvio auth status` on every pull, including one that transfers nothing.
+A trust root is a non-empty object. This command does not pin which key signed it.
+`proof init` with the same registry, client id, and actor as the stored login does not ask
+again. An `http` origin is accepted only for loopback.
+
+## Ask the brains
+
+`proof ask` searches the local Yield and Lens brains. It does not contact Mimir and it does not
+send the API key to Vitruvio. With no `--brain` it runs `vitruvio compound search` over `yield`
+and `lens`. `--brain yield` or `--brain lens` runs `vitruvio query search` on that one brain.
+`mimir` is pulled with the others and is not searched here. Each match prints the brain, a title
+taken from the block, the block id, and a source locator when the block cites one. `--json`
+prints the same fields for an agent. At most eight matches are returned.
+
+```sh
+proof ask "What is a run spec?"
+proof ask "What is a run spec?" --brain yield
+proof ask "What is a run spec?" --json
+```
+
+Not logged in, the command exits 2 and says to run `proof init`. The brains missing from
+`$PROOF_HOME/brains/vitruvio.toml`, it exits 2 and says to run `proof pull`.
+
+`npx skills add ethicompass/proof-headless` installs `skills/proof-setup`, `skills/proof-ask`,
+and `skills/proof-run` for a coding agent.
+
+`proof stack pin` with no Mimir profile still resolves `channels.yaml`, which names ghcr.
+After `proof pull`, the lock names Mimir, and `proof stack up` pulls that lock.
 
 ## Serve the models
 
