@@ -3,6 +3,35 @@
 What each `proof` command does, in detail. The [README](../README.md) has the short version and
 the [operator runbook](runbook-dgx-spark.md) the order an engagement runs them in.
 
+## An invited developer
+
+`proof init` is the first command after `install.sh` when the host is a developer machine
+rather than the appliance. It installs Vitruvio from `https://vitruvio.sh/install.sh` when
+the command is missing, stores a Mimir client key, pulls the governed brains
+`yield-brain`, `ethicompass-lens`, and `mimir-brain` (tag `latest`) into
+`$PROOF_HOME/brains`, and pins the `release` channel. Yield and Lens image references in
+that channel are rewritten from `ghcr.io/ethicompass/` onto the Mimir host. The other
+images stay on the registries the channel names. `proof models` is not part of this path.
+
+```sh
+proof login --registry https://<mimir-host> --client-id <uuid> --actor <you@example.com>
+proof whoami                          # key: present. The key is never printed.
+proof pull                            # brains and release images; safe to re-run
+proof pull --brains
+proof pull --images --channel release
+proof logout                          # deletes the local key. Mimir is not told.
+```
+
+The key is asked with echo off, or taken from `MIMIR_API_KEY` when stdin is not a terminal.
+It is written to `$PROOF_HOME/mimir.key` (mode 600). The origin, client id, and actor go to
+`$PROOF_HOME/registry.toml`. Docker learns the host through `docker-credential-proof`, which
+reads that key file. A brain with no trust root is refused unless `--allow-ungoverned`.
+A second pull of a brain whose catalog digest is unchanged verifies it locally and does not
+transfer it again.
+
+`proof stack pin` with no Mimir profile still resolves `channels.yaml`, which names ghcr.
+After `proof pull`, the lock names Mimir, and `proof stack up` pulls that lock.
+
 ## Serve the models
 
 The models a host serves are declared in a manifest (`manifests/dgx-spark/models.yaml` is the one

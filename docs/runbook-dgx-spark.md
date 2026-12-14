@@ -70,7 +70,9 @@ git archive --format=tar.gz --prefix=proof-headless/ <tag> \
 
 `~/.local/bin` must be on your `PATH` (DGX OS adds it at login once the directory exists; log in
 again if `proof` is not found). `~/src/proof-headless` also carries `manifests/` and `examples/`,
-which the steps below use.
+which the steps below use. The installer also mentions `proof init` for an invited developer
+who pulls Yield and Lens from Mimir. This runbook is the appliance, and it keeps using ghcr
+until those images are published to Mimir.
 
 A bundle with brains needs the `vitruvio` CLI on the appliance's `PATH` too, because
 `proof bundle load` pushes brains with `vitruvio dist push`. The rehearsal bundle has no brain.

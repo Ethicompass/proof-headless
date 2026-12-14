@@ -21,6 +21,18 @@ copies the DGX Spark models manifest to `~/.proof/models.yaml` and creates
 with the manifests and the example bundles. Run it again to upgrade; it keeps the manifest and the
 secrets. `PROOF_VERSION=<tag>` installs a given release.
 
+An invited developer, who was given a Mimir client id and API key and does not serve models:
+
+```sh
+proof init --registry https://<mimir-host> --client-id <uuid> --actor <you@example.com>
+proof stack up && proof doctor --no-models --stack
+```
+
+The API key is prompted, or read from `MIMIR_API_KEY` when there is no terminal. `proof init`
+installs Vitruvio, pulls the governed Yield, Lens, and Mimir brains, and pins the `release`
+images with Yield and Lens read from that Mimir. There is no ghcr login on this path. The
+origin is not a default; the example above is a placeholder.
+
 ## Use
 
 ```sh
